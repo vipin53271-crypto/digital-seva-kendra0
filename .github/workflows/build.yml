@@ -1,0 +1,111 @@
+name: Build Offline Digital Seva Kendra APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Extract 5 Split ZIP Parts
+        run: |
+          python3 - << 'PY'
+          import glob, os, re, zipfile
+
+          def pick_zip(prefix):
+              matches = glob.glob(f"**/{prefix}*.zip", recursive=True)
+              if not matches:
+                  raise FileNotFoundError(f"Missing ZIP matching {prefix}*.zip! Found zips: {glob.glob('**/*.zip', recursive=True)}")
+              def score(p):
+                  m = re.search(r'\((\d+)\)\.zip$', p)
+                  return (1, int(m.group(1))) if m else (0, 0)
+              matches.sort(key=score, reverse=True)
+              print(f"Extracting {matches[0]}")
+              return matches[0]
+
+          def extract(zip_path, dest):
+              os.makedirs(dest, exist_ok=True)
+              with zipfile.ZipFile(zip_path, 'r') as zf:
+                  zf.extractall(dest)
+
+          extract(pick_zip("Part1"), ".")
+          extract(pick_zip("Part2"), "app/src/main/assets/www")
+          extract(pick_zip("Part3"), "app/src/main/assets/www/portals")
+          extract(pick_zip("Part4"), "app/src/main/assets/www/portals")
+          extract(pick_zip("Part5"), "app/src/main/assets/www/portals")
+          os.makedirs("app/src/main/assets/www/vendor/fonts", exist_ok=True)
+          os.makedirs("app/src/main/assets/www/vendor/mediapipe/wasm", exist_ok=True)
+          PY
+
+      - name: Fix Kotlin Stdlib Duplicate Class Dependency
+        run: |
+          python3 - << 'PY'
+          p = "app/build.gradle"
+          txt = open(p).read()
+          if "kotlin-bom" not in txt:
+              txt = txt.replace("dependencies {", "dependencies {\n    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')")
+              open(p, "w").write(txt)
+          PY
+
+      - name: Bundle Offline Vendor JS, Fonts & MediaPipe Assets
+        run: |
+          V="app/src/main/assets/www/vendor"
+          curl -fsSL "https://cdn.tailwindcss.com/3.4.17" -o "$V/tailwind.js"
+          curl -fsSL "https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" -o "$V/html2canvas.min.js"
+          curl -fsSL "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" -o "$V/jspdf.umd.min.js"
+          curl -fsSL "https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" -o "$V/jszip.min.js"
+          curl -fsSL "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" -o "$V/supabase.js"
+
+          FONT_URL="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Courier+Prime:wght@700&family=Inter:wght@400;500;600;700;800;900&family=Kalam:wght@400;700&family=Mukta:wght@400;500;600;700;800;900&family=Noto+Sans+Devanagari:wght@400;500;600;700;800&family=Noto+Serif:wght@600;700;800&family=Poppins:wght@400;500;600;700&family=Roboto+Mono:wght@500;700;900&family=Share+Tech+Mono&family=Tiro+Devanagari+Hindi:ital@0;1&display=swap"
+          curl -fsSL -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36" "$FONT_URL" -o "$V/fonts_raw.css"
+          python3 - << 'PY'
+          import re, urllib.request, os, hashlib
+          v = "app/src/main/assets/www/vendor"
+          css = open(f"{v}/fonts_raw.css").read()
+          def dl(m):
+              url = m.group(1)
+              ext = url.split('.')[-1].split('?')[0]
+              name = hashlib.md5(url.encode()).hexdigest()[:12] + "." + ext
+              out = f"{v}/fonts/{name}"
+              if not os.path.exists(out):
+                  urllib.request.urlretrieve(url, out)
+              return f"url('./fonts/{name}')"
+          css = re.sub(r"url\((https://[^)]+)\)", dl, css)
+          open(f"{v}/fonts.css", "w").write(css)
+          os.remove(f"{v}/fonts_raw.css")
+          PY
+
+          curl -fsSL "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/vision_bundle.mjs" -o "$V/mediapipe/vision_bundle.mjs"
+          curl -fsSL "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm/vision_wasm_internal.js" -o "$V/mediapipe/wasm/vision_wasm_internal.js"
+          curl -fsSL "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm/vision_wasm_internal.wasm" -o "$V/mediapipe/wasm/vision_wasm_internal.wasm"
+          curl -fsSL "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm/vision_wasm_module_internal.js" -o "$V/mediapipe/wasm/vision_wasm_module_internal.js"
+          curl -fsSL "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm/vision_wasm_module_internal.wasm" -o "$V/mediapipe/wasm/vision_wasm_module_internal.wasm"
+          curl -fsSL "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task" -o "$V/mediapipe/face_landmarker.task"
+
+      - name: Build Offline Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk DigitalSevaKendra-Offline.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DigitalSevaKendra-Offline-APK
+          path: DigitalSevaKendra-Offline.apk
